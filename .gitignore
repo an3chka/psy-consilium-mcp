@@ -10,3 +10,5 @@ htmlcov/
 .DS_Store
 presentation_build/
 .chart-data-*/
+
+.reference-runtime/

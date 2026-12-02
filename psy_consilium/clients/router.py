@@ -33,6 +33,14 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env")
 
 
+def stdio_client(module: str, timeout: float | None = None) -> Client:
+    """Start a project MCP module on the current Python under the repository root."""
+    params = StdioServerParameters(
+        command=sys.executable, args=["-m", module], cwd=str(PROJECT_ROOT),
+    )
+    return Client(params, read_timeout_seconds=timeout)
+
+
 def _model_dump(value: Any) -> dict[str, Any]:
     if hasattr(value, "model_dump"):
         return value.model_dump(mode="json", by_alias=True, exclude_none=True)
@@ -57,12 +65,7 @@ class MCPRouter:
     def _client(self, source: SourceKind) -> Client:
         config = self.sources[source]
         if source == "stdio":
-            params = StdioServerParameters(
-                command=sys.executable,
-                args=["-m", "psy_consilium.server"],
-                cwd=str(PROJECT_ROOT),
-            )
-            return Client(params)
+            return stdio_client("psy_consilium.server")
         if config.url is None:
             raise ValueError(f"Для {source} не задан URL")
         return Client(config.url)

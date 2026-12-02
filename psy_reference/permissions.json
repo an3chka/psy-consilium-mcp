@@ -1,0 +1,15 @@
+{
+  "guard": "allow",
+  "search": "allow",
+  "source_search": "ask",
+  "scan": "allow",
+  "catalog": "allow",
+  "read_skill": "allow",
+  "run_script": "allow",
+  "trial_row": "allow",
+  "sample_fraction": "allow",
+  "compose": "allow",
+  "check_citations": "allow",
+  "publish": "allow",
+  "edit_corpus": "deny"
+}
