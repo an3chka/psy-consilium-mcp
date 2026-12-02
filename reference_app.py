@@ -56,7 +56,10 @@ with chat:
         with st.chat_message("assistant"):
             if turn.stop:
                 st.warning(STOP_MESSAGES[turn.stop])
-                st.caption(f"Шаг {turn.stop_step} · {turn.stopped_by} · {turn.stop}")
+                result = turn.trace[-1]["result"]
+                detail = result.get("detail") if turn.stop.startswith("model_") and isinstance(result, dict) else None
+                diagnostic = f" · {detail}" if detail else ""
+                st.caption(f"Шаг {turn.stop_step} · {turn.stopped_by} · {turn.stop}{diagnostic}")
                 if turn.stop == "approval_required":
                     st.caption("В запрос уйдёт только заранее заданная тема поиска. Текст сообщения остаётся в чате.")
                     yes, no = st.columns(2)

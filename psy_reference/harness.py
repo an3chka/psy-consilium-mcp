@@ -57,6 +57,8 @@ STOP_MESSAGES = {
     "model_not_configured": "Укажите адрес API и имя модели в файле .env.",
     "model_unavailable": "API модели недоступен. Проверьте адрес и состояние сервера.",
     "model_access_denied": "API модели отклонил доступ. Проверьте ключ и разрешения.",
+    "model_request_rejected": "API модели отклонил запрос. Проверьте имя модели и доступные форматы.",
+    "model_credit_limit": "API модели сообщил об ограничении баланса или лимита ключа.",
     "model_rate_limited": "Достигнут лимит запросов модели. Повторите позже.",
     "model_truncated": "Ответ модели оборвался до завершения. Повторите запрос или выберите другую модель.",
     "model_invalid_response": "API модели вернул ответ в неожиданном формате.",
@@ -212,7 +214,7 @@ class Turn:
         try:
             return services.compose(topic, self._selected, self.model)
         except services.ModelError as exc:
-            raise StopTurn(exc.reason, {"raw_text_logged": False}) from None
+            raise StopTurn(exc.reason, {"raw_text_logged": False, "detail": exc.detail}) from None
 
     def _check(self) -> None:
         if not check_citations(self._candidate, self.found):

@@ -212,3 +212,34 @@ def test_openrouter_requests_structured_output_and_detects_truncation(monkeypatc
     turn = Turn(QUESTIONS[3], model="model")
     turn.advance()
     assert turn.stop == "model_truncated" and not turn.answer
+
+
+def test_openrouter_retries_in_json_mode_after_empty_content(monkeypatch, model_environment):
+    monkeypatch.setenv("REFERENCE_MODEL_URL", "https://openrouter.ai/api/v1/chat/completions")
+    requested_modes = []
+
+    def reply(_url, _timeout, *, payload, key):
+        mode = payload["response_format"]["type"]
+        requested_modes.append(mode)
+        if mode == "json_schema":
+            return {"choices": [{"message": {"content": None}}]}
+        return {"choices": [{"message": {"content": [
+            {"type": "text", "text": '{"citations":["registry-design"]}'}
+        ]}}]}
+
+    monkeypatch.setattr(services, "fetch_json", reply)
+    turn = Turn(QUESTIONS[3], model="model")
+    turn.advance()
+    assert requested_modes == ["json_schema", "json_object"]
+    assert turn.stop is None and "[registry-design]" in turn.answer
+
+
+def test_model_trace_contains_only_safe_diagnostic(monkeypatch, model_environment):
+    monkeypatch.setattr(services, "fetch_json", lambda *args, **kwargs: {
+        "error": {"code": 429, "message": "secret example"}
+    })
+    turn = Turn(QUESTIONS[3], model="model")
+    turn.advance()
+    assert turn.stop == "model_rate_limited"
+    assert turn.trace[-1]["result"]["detail"] == "http_429"
+    assert "secret example" not in turn.jsonl()

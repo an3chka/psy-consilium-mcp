@@ -145,19 +145,77 @@ ANSWER_PROMPT = """Ты составляешь ответ учебного сп�
 class ModelError(Exception):
     """Report a safe reason without including service responses or credentials."""
 
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, detail: str):
         self.reason = reason
+        self.detail = detail
 
 
 def model_configured() -> bool:
     return all(os.getenv(name, "").strip() for name in ("REFERENCE_MODEL_URL", "REFERENCE_MODEL"))
 
 
+def _model_service_error(code: int) -> ModelError:
+    reasons = {
+        400: "model_request_rejected",
+        401: "model_access_denied",
+        402: "model_credit_limit",
+        403: "model_access_denied",
+        404: "model_request_rejected",
+        429: "model_rate_limited",
+    }
+    return ModelError(reasons.get(code, "model_unavailable"), f"http_{code}")
+
+
+def _model_citations(url: str, payload: dict) -> list[str]:
+    try:
+        result = fetch_json(url, 20, payload=payload, key=os.getenv("REFERENCE_MODEL_KEY", ""))
+    except HTTPError as exc:
+        raise _model_service_error(exc.code) from None
+    except OSError:
+        raise ModelError("model_unavailable", "connection_failed") from None
+    except ValueError:
+        raise ModelError("model_invalid_response", "body_not_json") from None
+
+    if isinstance(result, dict) and isinstance(result.get("error"), dict):
+        code = result["error"].get("code")
+        if type(code) is int and 400 <= code <= 599:
+            raise _model_service_error(code)
+        raise ModelError("model_unavailable", "provider_error")
+    try:
+        choice = result["choices"][0]
+        if choice.get("finish_reason") == "length":
+            raise ModelError("model_truncated", "finish_length")
+        if choice.get("finish_reason") in {"error", "content_filter"}:
+            raise ModelError("model_unavailable", "provider_stopped")
+        content = choice["message"]["content"]
+    except (AttributeError, IndexError, KeyError, TypeError):
+        raise ModelError("model_invalid_response", "missing_message") from None
+
+    if isinstance(content, list):
+        content = "".join(
+            part["text"] for part in content if isinstance(part, dict)
+            and part.get("type") == "text" and isinstance(part.get("text"), str)
+        )
+    if not isinstance(content, str) or not content.strip():
+        raise ModelError("model_invalid_response", "empty_content")
+
+    content = content.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content, re.DOTALL | re.IGNORECASE)
+    try:
+        selected = json.loads(fenced[1] if fenced else content)
+    except ValueError:
+        raise ModelError("model_invalid_response", "content_not_json") from None
+    if not isinstance(selected, dict) or set(selected) != {"citations"} or not isinstance(selected["citations"], list):
+        raise ModelError("model_invalid_response", "unexpected_json_shape")
+    return selected["citations"]
+
+
 def compose(topic: str, fragments: list[dict], model: str) -> list[str]:
     if model == "extract":
         return [fragments[0]["id"]]
     if not model_configured():
-        raise ModelError("model_not_configured")
+        raise ModelError("model_not_configured", "missing_settings")
+
     url = os.environ["REFERENCE_MODEL_URL"].strip()
     payload = {
         "model": os.environ["REFERENCE_MODEL"].strip(),
@@ -169,38 +227,27 @@ def compose(topic: str, fragments: list[dict], model: str) -> list[str]:
             {"role": "user", "content": json.dumps({"topic": topic, "fragments": fragments}, ensure_ascii=False)},
         ],
     }
-    if urlsplit(url).hostname == "openrouter.ai":
-        payload["response_format"] = {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "reference_citations",
-                "strict": True,
-                "schema": object_schema(citations={"type": "array", "items": {"type": "string"}}),
-            },
-        }
-        payload["provider"] = {"require_parameters": True}
-    try:
-        result = fetch_json(url, 30, payload=payload, key=os.getenv("REFERENCE_MODEL_KEY", ""))
-    except HTTPError as exc:
-        if exc.code in {401, 403}:
-            raise ModelError("model_access_denied") from None
-        if exc.code == 429:
-            raise ModelError("model_rate_limited") from None
-        raise ModelError("model_unavailable") from None
-    except OSError:
-        raise ModelError("model_unavailable") from None
-    except ValueError:
-        raise ModelError("model_invalid_response") from None
+    if urlsplit(url).hostname != "openrouter.ai":
+        return _model_citations(url, payload)
 
+    payload["response_format"] = {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "reference_citations",
+            "strict": True,
+            "schema": object_schema(citations={"type": "array", "items": {"type": "string"}}),
+        },
+    }
+    payload["provider"] = {"require_parameters": True}
+    payload["plugins"] = [{"id": "response-healing"}]
     try:
-        choice = result["choices"][0]
-        if choice.get("finish_reason") == "length":
-            raise ModelError("model_truncated")
-        content = choice["message"]["content"].strip()
-        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content, re.DOTALL | re.IGNORECASE)
-        selected = json.loads(fenced[1] if fenced else content)
-        if not isinstance(selected, dict) or set(selected) != {"citations"}:
-            raise ValueError("Invalid model response")
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-        raise ModelError("model_invalid_response") from None
-    return selected["citations"]
+        return _model_citations(url, payload)
+    except ModelError as exc:
+        # Some free providers support JSON mode but reject or ignore a strict schema.
+        # Retry once, preserving the prompt and the same local citation validation.
+        if exc.reason not in {"model_request_rejected", "model_invalid_response", "model_truncated"}:
+            raise
+        if exc.detail == "body_not_json":
+            raise
+    payload["response_format"] = {"type": "json_object"}
+    return _model_citations(url, payload)
