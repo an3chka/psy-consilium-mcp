@@ -10,13 +10,13 @@ import subprocess
 import sys
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from jsonschema import validate
 
 from psy_consilium.clients.router import stdio_client, structured_content
-from psy_reference.contracts import MCP_OUTPUTS
+from psy_reference.contracts import MCP_OUTPUTS, object_schema
 from psy_reference.rag import CORPUS, chunk_documents
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -158,29 +158,45 @@ def compose(topic: str, fragments: list[dict], model: str) -> list[str]:
         return [fragments[0]["id"]]
     if not model_configured():
         raise ModelError("model_not_configured")
+    url = os.environ["REFERENCE_MODEL_URL"].strip()
     payload = {
         "model": os.environ["REFERENCE_MODEL"].strip(),
         "temperature": 0,
-        "max_tokens": 160,
+        "max_tokens": 1024,
         "stream": False,
         "messages": [
             {"role": "system", "content": ANSWER_PROMPT},
             {"role": "user", "content": json.dumps({"topic": topic, "fragments": fragments}, ensure_ascii=False)},
         ],
     }
-    url = os.environ["REFERENCE_MODEL_URL"].strip()
+    if urlsplit(url).hostname == "openrouter.ai":
+        payload["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "reference_citations",
+                "strict": True,
+                "schema": object_schema(citations={"type": "array", "items": {"type": "string"}}),
+            },
+        }
+        payload["provider"] = {"require_parameters": True}
     try:
-        result = fetch_json(url, 20, payload=payload, key=os.getenv("REFERENCE_MODEL_KEY", ""))
+        result = fetch_json(url, 30, payload=payload, key=os.getenv("REFERENCE_MODEL_KEY", ""))
     except HTTPError as exc:
-        reason = "model_access_denied" if exc.code in {401, 403} else "model_unavailable"
-        raise ModelError(reason) from None
+        if exc.code in {401, 403}:
+            raise ModelError("model_access_denied") from None
+        if exc.code == 429:
+            raise ModelError("model_rate_limited") from None
+        raise ModelError("model_unavailable") from None
     except OSError:
         raise ModelError("model_unavailable") from None
     except ValueError:
         raise ModelError("model_invalid_response") from None
 
     try:
-        content = result["choices"][0]["message"]["content"].strip()
+        choice = result["choices"][0]
+        if choice.get("finish_reason") == "length":
+            raise ModelError("model_truncated")
+        content = choice["message"]["content"].strip()
         fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content, re.DOTALL | re.IGNORECASE)
         selected = json.loads(fenced[1] if fenced else content)
         if not isinstance(selected, dict) or set(selected) != {"citations"}:

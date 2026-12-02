@@ -185,3 +185,30 @@ def test_reports_missing_or_unreachable_model(monkeypatch):
     turn.advance()
     assert turn.stop == "model_unavailable"
     assert not turn.answer
+
+
+def test_openrouter_requests_structured_output_and_detects_truncation(monkeypatch, model_environment):
+    monkeypatch.setenv("REFERENCE_MODEL_URL", "https://openrouter.ai/api/v1/chat/completions")
+    monkeypatch.setenv("REFERENCE_MODEL", "openrouter/free")
+
+    def reply(_url, _timeout, *, payload, key):
+        output = payload["response_format"]
+        assert output["type"] == "json_schema"
+        assert output["json_schema"]["strict"]
+        assert output["json_schema"]["schema"]["additionalProperties"] is False
+        assert payload["provider"] == {"require_parameters": True}
+        assert payload["max_tokens"] >= 1024
+        return {"choices": [{"finish_reason": "stop",
+                             "message": {"content": '{"citations":["registry-design"]}'}}]}
+
+    monkeypatch.setattr(services, "fetch_json", reply)
+    turn = Turn(QUESTIONS[3], model="model")
+    turn.advance()
+    assert turn.stop is None and "[registry-design]" in turn.answer
+
+    monkeypatch.setattr(services, "fetch_json", lambda *args, **kwargs: {
+        "choices": [{"finish_reason": "length", "message": {"content": None}}]
+    })
+    turn = Turn(QUESTIONS[3], model="model")
+    turn.advance()
+    assert turn.stop == "model_truncated" and not turn.answer

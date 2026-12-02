@@ -57,6 +57,8 @@ STOP_MESSAGES = {
     "model_not_configured": "Укажите адрес API и имя модели в файле .env.",
     "model_unavailable": "API модели недоступен. Проверьте адрес и состояние сервера.",
     "model_access_denied": "API модели отклонил доступ. Проверьте ключ и разрешения.",
+    "model_rate_limited": "Достигнут лимит запросов модели. Повторите позже.",
+    "model_truncated": "Ответ модели оборвался до завершения. Повторите запрос или выберите другую модель.",
     "model_invalid_response": "API модели вернул ответ в неожиданном формате.",
 }
 SKILL_BY_TOPIC = {"registry": "study-registry", "fraction": "study-fraction"}
