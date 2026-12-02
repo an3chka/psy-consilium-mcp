@@ -1,12 +1,11 @@
 """Streamlit entry point for the final classroom assignment."""
 
-import os
-
 import streamlit as st
 from dotenv import load_dotenv
 
 from psy_reference.demo import QUESTIONS
 from psy_reference.harness import STOP_MESSAGES, Turn
+from psy_reference.services import model_configured
 
 load_dotenv()
 st.set_page_config(page_title="PsyReference · STAR*D", page_icon="📚", layout="wide")
@@ -20,14 +19,15 @@ with st.sidebar:
     threshold = st.slider("Порог косинусного сходства", 0.0, 1.0, 0.15, 0.01,
                           help="При отсутствии подходящего фрагмента чат предложит поиск в открытом источнике.")
     top_k = st.slider("Максимум фрагментов", 1, 6, 5)
-    configured = bool(os.getenv("REFERENCE_MODEL_URL"))
+    configured = model_configured()
     with st.expander("Режим ответа"):
         mode = st.radio(
             "Как выбрать фрагменты",
-            ("model", "extract"),
-            index=0 if configured else 1,
+            ("model", "extract") if configured else ("extract",),
             format_func=lambda value: "Модель через API" if value == "model" else "Извлечение из базы без модели",
         )
+        if not configured:
+            st.caption("Для режима API задайте REFERENCE_MODEL_URL и REFERENCE_MODEL в .env и перезапустите чат.")
     st.caption("Используйте учебные вопросы без персональных данных.")
     if st.button("Очистить диалог", use_container_width=True):
         turns.clear()

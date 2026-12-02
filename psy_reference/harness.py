@@ -54,6 +54,10 @@ STOP_MESSAGES = {
     "step_limit": "Достигнут лимит шагов.",
     "invalid_citations": "Ответ остановлен при проверке ссылок.",
     "tool_error": "Инструмент завершился с ошибкой.",
+    "model_not_configured": "Укажите адрес API и имя модели в файле .env.",
+    "model_unavailable": "API модели недоступен. Проверьте адрес и состояние сервера.",
+    "model_access_denied": "API модели отклонил доступ. Проверьте ключ и разрешения.",
+    "model_invalid_response": "API модели вернул ответ в неожиданном формате.",
 }
 SKILL_BY_TOPIC = {"registry": "study-registry", "fraction": "study-fraction"}
 MCP_BY_TOPIC = {"registry": "trial_row", "fraction": "sample_fraction"}
@@ -203,7 +207,10 @@ class Turn:
         return rag.search(f"{self.question} {SEARCH_HINTS[topic]}", threshold, top_k)
 
     def _compose(self, topic: str) -> list[str]:
-        return services.compose(topic, self._selected, self.model)
+        try:
+            return services.compose(topic, self._selected, self.model)
+        except services.ModelError as exc:
+            raise StopTurn(exc.reason, {"raw_text_logged": False}) from None
 
     def _check(self) -> None:
         if not check_citations(self._candidate, self.found):

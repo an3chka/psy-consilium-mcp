@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -141,11 +142,24 @@ ANSWER_PROMPT = """Ты составляешь ответ учебного сп�
 Итоговый текст соберёт приложение из выбранных фрагментов и результата MCP."""
 
 
+class ModelError(Exception):
+    """Report a safe reason without including service responses or credentials."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+
+
+def model_configured() -> bool:
+    return all(os.getenv(name, "").strip() for name in ("REFERENCE_MODEL_URL", "REFERENCE_MODEL"))
+
+
 def compose(topic: str, fragments: list[dict], model: str) -> list[str]:
     if model == "extract":
         return [fragments[0]["id"]]
+    if not model_configured():
+        raise ModelError("model_not_configured")
     payload = {
-        "model": os.getenv("REFERENCE_MODEL", "qwen2.5:3b"),
+        "model": os.environ["REFERENCE_MODEL"].strip(),
         "temperature": 0,
         "max_tokens": 160,
         "stream": False,
@@ -154,9 +168,23 @@ def compose(topic: str, fragments: list[dict], model: str) -> list[str]:
             {"role": "user", "content": json.dumps({"topic": topic, "fragments": fragments}, ensure_ascii=False)},
         ],
     }
-    url = os.getenv("REFERENCE_MODEL_URL", "http://127.0.0.1:11434/v1/chat/completions")
-    result = fetch_json(url, 20, payload=payload, key=os.getenv("REFERENCE_MODEL_KEY", ""))
-    selected = json.loads(result["choices"][0]["message"]["content"])
-    if not isinstance(selected, dict) or set(selected) != {"citations"}:
-        raise ValueError("Invalid model response")
+    url = os.environ["REFERENCE_MODEL_URL"].strip()
+    try:
+        result = fetch_json(url, 20, payload=payload, key=os.getenv("REFERENCE_MODEL_KEY", ""))
+    except HTTPError as exc:
+        reason = "model_access_denied" if exc.code in {401, 403} else "model_unavailable"
+        raise ModelError(reason) from None
+    except OSError:
+        raise ModelError("model_unavailable") from None
+    except ValueError:
+        raise ModelError("model_invalid_response") from None
+
+    try:
+        content = result["choices"][0]["message"]["content"].strip()
+        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content, re.DOTALL | re.IGNORECASE)
+        selected = json.loads(fenced[1] if fenced else content)
+        if not isinstance(selected, dict) or set(selected) != {"citations"}:
+            raise ValueError("Invalid model response")
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        raise ModelError("model_invalid_response") from None
     return selected["citations"]

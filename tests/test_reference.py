@@ -90,7 +90,13 @@ def test_rejects_bad_calls_and_step_limit():
     assert turn.stop == "step_limit"
 
 
-def test_rejects_model_forged_and_archive_ids(monkeypatch):
+@pytest.fixture
+def model_environment(monkeypatch):
+    monkeypatch.setenv("REFERENCE_MODEL_URL", "http://127.0.0.1:11434/v1/chat/completions")
+    monkeypatch.setenv("REFERENCE_MODEL", "test-model")
+
+
+def test_rejects_model_forged_and_archive_ids(monkeypatch, model_environment):
     def reply(_url, _timeout, *, payload, key):
         assert "registry-status-v0" not in json.dumps(payload)
         return {"choices": [{"message": {"content": '{"citations":["registry-status-v0"]}'}}]}
@@ -118,7 +124,7 @@ def test_mcp_server_rejects_unknown_tools_and_additional_properties():
     asyncio.run(asyncio.wait_for(verify(), timeout=12))
 
 
-def test_model_can_select_only_provided_public_fragments(monkeypatch):
+def test_model_can_select_only_provided_public_fragments(monkeypatch, model_environment):
     def reply(_url, _timeout, *, payload, key):
         data = json.loads(payload["messages"][1]["content"])
         assert data["topic"] == "design"
@@ -157,4 +163,25 @@ def test_pubmed_fallback_and_unavailable_source(monkeypatch):
     turn.advance()
     turn.advance(decision=True)
     assert turn.stop == "source_unavailable"
+    assert not turn.answer
+
+
+
+def test_reports_missing_or_unreachable_model(monkeypatch):
+    monkeypatch.delenv("REFERENCE_MODEL_URL", raising=False)
+    turn = Turn(QUESTIONS[3], model="model")
+    turn.advance()
+    assert turn.stop == "model_not_configured"
+    assert not turn.answer
+
+    monkeypatch.setenv("REFERENCE_MODEL_URL", "http://127.0.0.1:11434/v1/chat/completions")
+    monkeypatch.setenv("REFERENCE_MODEL", "test-model")
+
+    def unavailable(*args, **kwargs):
+        raise OSError("Unreachable")
+
+    monkeypatch.setattr(services, "fetch_json", unavailable)
+    turn = Turn(QUESTIONS[3], model="model")
+    turn.advance()
+    assert turn.stop == "model_unavailable"
     assert not turn.answer
